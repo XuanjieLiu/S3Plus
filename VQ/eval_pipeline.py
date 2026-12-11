@@ -140,7 +140,7 @@ def find_all_ckpts(config, exp_path):
     return ckpt_list
 
 
-def save_all_results(pipline_dir, all_results, all_ckpts):
+def save_all_results(pipline_dir, all_results, all_ckpts, *, std_ddof=0):
     # save all_results to json
     result_path = os.path.join(pipline_dir, 'all_results.json')
     with open(result_path, 'w') as f:
@@ -148,10 +148,11 @@ def save_all_results(pipline_dir, all_results, all_ckpts):
 
     all_results_summary = {}
     for key, value in all_results.items():
+        std = np.std(value, ddof=std_ddof)
         all_results_summary[key] = {
-            'value': f'{round(np.mean(value), 2)} \\pm {round(np.std(value), 2)}',
+            'value': f'{round(np.mean(value), 2)} \\pm {round(std, 2)}',
             'mean': np.mean(value),
-            'std': np.std(value),
+            'std': std,
             'max': np.max(value),
             'min': np.min(value),
             'count': len(value),
@@ -190,7 +191,7 @@ def pipeline_eval(exp_name: str):
         metrics = {key: [r[key] for r in rows] for key in
                    ('heldout_hard', 'interpolation_train_neighbors_hard', 'orderliness')}
         metrics['subtraction_final'] = [r['subtraction_correct']/r['subtraction_total'] for r in rows]
-        save_all_results(pipeline_dir, metrics, all_ckpts)
+        save_all_results(pipeline_dir, metrics, all_ckpts, std_ddof=1)
         return
     all_results = {}
     all_ckpts = find_all_ckpts(config, exp_path)
