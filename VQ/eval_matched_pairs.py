@@ -1,7 +1,5 @@
 """Matched random addend splits for deterministic number prototypes."""
 import hashlib
-import json
-from pathlib import Path
 
 import torch
 from dataloader import SingleImgDataset
@@ -15,7 +13,11 @@ from utils import split_train_holdout
 
 def integer_codes(model, path):
     data = SingleImgDataset(path)
-    items = sorted((int(label.split('-')[0]), image) for image, label in data)
+    items = []
+    for i in range(len(data)):
+        image, label = data[i]
+        items.append((int(label.split('-')[0]), image))
+    items.sort(key=lambda item: item[0])
     labels, images = zip(*items)
     if tuple(range(len(labels))) != labels:
         raise ValueError('Expected one prototype for each consecutive nonnegative integer')
