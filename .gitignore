@@ -31,3 +31,5 @@ __pycache__
 /VQ/exp/2026.12.11_blue_dots_random30_*/[0-9]*/
 /VQ/exp/2026.12.11_blue_dots_random30_*/PIPELINE_EVAL/
 /VQ/exp/*/PIPELINE_EVAL/addition_sweep.json
+/VQ/exp/2026.12.11_ablation_random30_*/[0-9]*/
+/VQ/exp/2026.12.11_ablation_random30_*/PIPELINE_EVAL/
