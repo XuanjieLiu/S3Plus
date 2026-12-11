@@ -115,7 +115,10 @@ def addition_sweep(config, experiment, checkpoint_index):
         with checkpoint_index.open() as f:
             for row in csv.DictReader(f):
                 if row['experiment'] == experiment.name:
-                    overrides[int(row['run'])] = row
+                    run = int(row['run'])
+                    if run in overrides:
+                        raise ValueError(f'Duplicate checkpoint for {experiment.name} run {run}')
+                    overrides[run] = row
 
     results = []
     for run in range(1, config.get('num_sub_exp', 20) + 1):
@@ -128,7 +131,7 @@ def addition_sweep(config, experiment, checkpoint_index):
             epoch = find_optimal_checkpoint_num_by_train_config(str(directory), config)
             checkpoint = directory / f'checkpoint_{epoch}.pt'
             selection = 'training loss'
-        original = checkpoint.name
+        original = overrides.get(run, {}).get('original_checkpoint') or checkpoint.name
         model = VQVAE(config).to(DEVICE)
         rejected = set()
         while True:
@@ -152,6 +155,10 @@ def addition_sweep(config, experiment, checkpoint_index):
                 epoch = find_optimal_checkpoint_num(str(directory), config['train_record_path'], DEFAULT_KEYS, candidates)
                 checkpoint = directory / f'checkpoint_{epoch}.pt'
                 selection = 'best remaining training loss'
+        digest = hashlib.sha256(checkpoint.read_bytes()).hexdigest()
+        expected_digest = overrides.get(run, {}).get('checkpoint_sha256')
+        if expected_digest and digest != expected_digest:
+            raise ValueError(f'Indexed checksum disagrees with {checkpoint}')
         model.eval()
         codes = integer_codes(model, config['single_img_eval_set_path'])
         ratio = config['train_data_ratio']
@@ -162,7 +169,7 @@ def addition_sweep(config, experiment, checkpoint_index):
         results.append(dict(run=run, split_seed=seed, train_ratio=ratio, observed=observed,
                             predictions_addition=score(model, codes, heldout), checkpoint=checkpoint.name,
                             original_checkpoint=original, selection=selection,
-                            checkpoint_sha256=hashlib.sha256(checkpoint.read_bytes()).hexdigest()))
+                            checkpoint_sha256=digest))
     dest = experiment / 'PIPELINE_EVAL' / 'addition_sweep.json'
     dest.parent.mkdir(exist_ok=True)
     tmp = dest.with_suffix('.tmp')
