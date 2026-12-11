@@ -363,8 +363,14 @@ def pipeline_eval(exp_name: str):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument('experiments', nargs='*', default=EXP_NAME_LIST)
+    parser.add_argument('--addition-sweep', action='store_true', help='Score held-out ordered pairs on the training splits')
+    parser.add_argument('--checkpoint-index', type=Path, help='Optional CSV of checkpoint overrides for the addition sweep')
     args = parser.parse_args()
     with torch.no_grad():
         for exp_name in args.experiments:
-            pipeline_eval(exp_name)
+            if args.addition_sweep:
+                from eval_matched_pairs import addition_sweep
+                addition_sweep(load_config_from_exp_name(exp_name), Path(EXP_ROOT) / exp_name, args.checkpoint_index)
+            else:
+                pipeline_eval(exp_name)
         print("Pipeline evaluation completed.")

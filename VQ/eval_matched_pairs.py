@@ -1,7 +1,14 @@
 """Matched random addend splits for deterministic number prototypes."""
+import csv
 import hashlib
+import json
+import pickle
+from pathlib import Path
 
 import torch
+from common_func import (DEFAULT_KEYS, ITER_AFTER, find_optimal_checkpoint_num,
+                         find_optimal_checkpoint_num_by_train_config)
+from VQVAE import VQVAE
 from dataloader import SingleImgDataset
 from dataloader_plus import MultiImgDataset
 from other_task_eval import OtherTask
@@ -68,19 +75,23 @@ def readout(config, spec, ckpt):
                              'head_epoch': epoch, 'head_sha256': hashlib.sha256(head_file.read_bytes()).hexdigest()}
 
 
-def evaluate_run(config, run, ckpt, spec):
-    probes = config['eval_config']['matched_pairs']
-    seed = probes['seed'] + run
+def matched_split(config, ratio, seed):
     # MultiImgDataset.f_list has the same ordering used by the training loader.
     data = MultiImgDataset(config['train_data_path'], cache_all=False)
     pairs = [tuple(map(int, name.split('-')[:2])) for name in data.f_list]
     if len(set(pairs)) != len(pairs):
         raise ValueError('Matched pair evaluation requires one image triplet per ordered pair')
-    observed, heldout = split_train_holdout(pairs, probes['ratio'], seed)
-    observed, heldout = sorted(observed), sorted(heldout)
+    observed, heldout = split_train_holdout(pairs, ratio, seed)
+    return sorted(observed), sorted(heldout)
+
+
+def evaluate_run(config, run, ckpt, spec):
+    probes = config['eval_config']['matched_pairs']
+    seed = probes['seed'] + run
+    observed, heldout = matched_split(config, probes['ratio'], seed)
     model, subtraction = readout(config, spec, ckpt)
     codes = integer_codes(model, config['single_img_eval_set_path'])
-    if set(pairs) != {(m, n) for m in range(len(codes)) for n in range(len(codes)-m)}:
+    if set(observed + heldout) != {(m, n) for m in range(len(codes)) for n in range(len(codes)-m)}:
         raise ValueError('The reference dataset must contain the complete ordered addition table')
     add = score(model, codes, heldout)
     interp = score(model, codes, midpoint_pairs(observed, len(codes)-1), midpoints=True)
@@ -94,3 +105,66 @@ def evaluate_run(config, run, ckpt, spec):
                 heldout_hard=sum(p == t for _, _, p, t in add)/len(add),
                 interpolation_train_neighbors_hard=sum(p == t for _, _, p, t in interp)/len(interp),
                 orderliness=float(nearest_neighbor_analysis(codes.cpu().numpy(), list(range(len(codes))))))
+
+def addition_sweep(config, experiment, checkpoint_index):
+    """Score every held-out ordered pair in the original seeded training split."""
+    if not config.get('is_random_split_data') or config.get('augment_times', 1) != 1:
+        raise ValueError('Expected random splits of canonical, unaugmented triplets')
+    overrides = {}
+    if checkpoint_index is not None:
+        with checkpoint_index.open() as f:
+            for row in csv.DictReader(f):
+                if row['experiment'] == experiment.name:
+                    overrides[int(row['run'])] = row
+
+    results = []
+    for run in range(1, config.get('num_sub_exp', 20) + 1):
+        directory = experiment / str(run)
+        if run in overrides:
+            row = overrides[run]
+            checkpoint = directory / Path(row['checkpoint']).name
+            selection = row.get('selection', 'indexed checkpoint')
+        else:
+            epoch = find_optimal_checkpoint_num_by_train_config(str(directory), config)
+            checkpoint = directory / f'checkpoint_{epoch}.pt'
+            selection = 'training loss'
+        original = checkpoint.name
+        model = VQVAE(config).to(DEVICE)
+        rejected = set()
+        while True:
+            try:
+                state = torch.load(checkpoint, weights_only=True, map_location=DEVICE)
+                model.load_state_dict(state)
+                break
+            except (FileNotFoundError, EOFError, OSError, RuntimeError, pickle.UnpicklingError) as error:
+                if run in overrides:
+                    raise RuntimeError(f'Cannot load indexed checkpoint {checkpoint}') from error
+                rejected.add(checkpoint)
+                interval = config['checkpoint_interval']
+                steps = config['max_iter_num'] // interval
+                candidates = []
+                for i in range(int(ITER_AFTER * steps), steps):
+                    path = directory / f'checkpoint_{i*interval}.pt'
+                    if path not in rejected and path.is_file() and path.stat().st_size:
+                        candidates.append(i*interval)
+                if not candidates:
+                    raise RuntimeError(f'No readable checkpoint in {directory}') from error
+                epoch = find_optimal_checkpoint_num(str(directory), config['train_record_path'], DEFAULT_KEYS, candidates)
+                checkpoint = directory / f'checkpoint_{epoch}.pt'
+                selection = 'best remaining training loss'
+        model.eval()
+        codes = integer_codes(model, config['single_img_eval_set_path'])
+        ratio = config['train_data_ratio']
+        seed = config['random_split_seed'] + run
+        observed, heldout = matched_split(config, ratio, seed)
+        if set(observed + heldout) != {(a, b) for a in range(len(codes)) for b in range(len(codes)-a)}:
+            raise ValueError('Expected the complete ordered addition table')
+        results.append(dict(run=run, split_seed=seed, train_ratio=ratio, observed=observed,
+                            predictions_addition=score(model, codes, heldout), checkpoint=checkpoint.name,
+                            original_checkpoint=original, selection=selection,
+                            checkpoint_sha256=hashlib.sha256(checkpoint.read_bytes()).hexdigest()))
+    dest = experiment / 'PIPELINE_EVAL' / 'addition_sweep.json'
+    dest.parent.mkdir(exist_ok=True)
+    tmp = dest.with_suffix('.tmp')
+    tmp.write_text(json.dumps(results, separators=(',', ':'), allow_nan=False))
+    tmp.replace(dest)
