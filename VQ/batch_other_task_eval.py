@@ -1,53 +1,44 @@
-import sys
+import argparse
 import os
-sys.path.append('{}{}'.format(os.path.dirname(os.path.abspath(__file__)), '/../'))
-from importlib import reload
+import sys
+from pathlib import Path
+
+sys.path.append(str(Path(__file__).resolve().parents[1]))
+import torch
 from other_task_eval import OtherTask, is_need_train
-from common_func import find_optimal_checkpoint_num_by_train_config, EXP_ROOT
-import torch.multiprocessing as mp
+from common_func import EXP_ROOT, find_optimal_checkpoint_num_by_train_config, load_config_from_exp_name
+
+
+def train_heads(name, run):
+    base = load_config_from_exp_name(name)
+    tasks = load_config_from_exp_name(name, config_name='other_tasks_config')
+    directory = Path(EXP_ROOT) / name / str(run)
+    for config in tasks:
+        number = find_optimal_checkpoint_num_by_train_config(str(directory), base, config.get('optimal_checkpoint_finding_config'))
+        checkpoint = directory / f'checkpoint_{number}.pt'
+        if not checkpoint.is_file():
+            raise FileNotFoundError(checkpoint)
+        task = OtherTask(base, dict(config, pretrained_path=str(checkpoint)))
+        for head in range(1, config.get('num_sub_exp', 20) + 1):
+            out = directory / str(head)
+            out.mkdir(exist_ok=True)
+            os.chdir(out)
+            if is_need_train(config):
+                if 'initialization_seed' in config:
+                    torch.manual_seed(config['initialization_seed'] + run + (head-1)*base.get('num_sub_exp', 20))
+                task.train()
+        task.delete_loader_iter()
+
 
 if __name__ == '__main__':
-    if len(sys.argv) < 2:
-        print("Usage: python myscript.py arg1 arg2 ...")
-        sys.exit()
-
-    mp.set_start_method('spawn', force=True)
-    sys.path.append(EXP_ROOT)
-    EXP_NAME_LIST = sys.argv[1:]
-    EXP_NUM_LIST = [str(i) for i in range(1, 21)]
-
-    # Batch eval minus
-
-    for exp_num in EXP_NUM_LIST:
-        for exp_name in EXP_NAME_LIST:
-            exp_path = os.path.join(EXP_ROOT, exp_name)
-            os.chdir(exp_path)
-            sys.path.append(exp_path)
-            print(f'Exp path: {exp_path}')
-            pretrained_config = __import__('train_config')
-            other_task_config = __import__('other_tasks_config')
-            reload(pretrained_config)
-            reload(other_task_config)
-            sys.path.pop()
-            print(pretrained_config.CONFIG)
-            print(other_task_config.CONFIG)
-            sub_exp_path = os.path.join(exp_path, exp_num)
-            for i in range(0, len(other_task_config.CONFIG)):
-                print(f'Sub-Exp path: {sub_exp_path}')
-                os.chdir(sub_exp_path)
-                config = other_task_config.CONFIG[i]
-                optimal_checkpoint_finding_config = config.get('optimal_checkpoint_finding_config', None)
-                optimal_check_point = find_optimal_checkpoint_num_by_train_config(sub_exp_path, pretrained_config.CONFIG, optimal_checkpoint_finding_config)
-                config['pretrained_path'] = f'checkpoint_{optimal_check_point}.pt'
-                print(f'Optimal checkpoint: {optimal_check_point}')
-                other_task = OtherTask(pretrained_config.CONFIG, config)
-                num_sub_exp = config.get('num_sub_exp', 20)
-                other_task_exp_num_list = [str(i) for i in range(1, num_sub_exp + 1)]
-                for j in other_task_exp_num_list:
-                    sub_sub_exp_path = os.path.join(sub_exp_path, j)
-                    os.makedirs(sub_sub_exp_path, exist_ok=True)
-                    os.chdir(sub_sub_exp_path)
-                    if is_need_train(other_task_config.CONFIG[i]):
-                        other_task.train()
-                other_task.delete_loader_iter()
-
+    parser = argparse.ArgumentParser()
+    parser.add_argument('experiments', nargs='+')
+    parser.add_argument('--run', type=int)
+    args = parser.parse_args()
+    torch.multiprocessing.set_start_method('spawn', force=True)
+    for name in args.experiments:
+        count = load_config_from_exp_name(name).get('num_sub_exp', 20)
+        if args.run is not None and not 1 <= args.run <= count:
+            parser.error(f'Run must be in 1..{count}')
+        for run in ([args.run] if args.run is not None else range(1, count + 1)):
+            train_heads(name, run)

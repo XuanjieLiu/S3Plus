@@ -62,6 +62,7 @@ class OtherTask:
         self.train_loader, self.eval_loader = init_dataloaders(other_task_config)
         self.train_config = train_config
         self.pretrained = self.load_pretrained()
+        self.cached_codes = other_task_config.get('cache_frozen_codes', False)
         self.latent_code_1 = self.pretrained.latent_code_1
         self.num_class = other_task_config['num_class']
         self.simple_fc = None
@@ -103,6 +104,11 @@ class OtherTask:
     def train(self):
         self.resume()
         self.simple_fc.train()
+        train_data, eval_data = self.train_loader, self.eval_loader
+        if self.cached_codes:
+            self.pretrained.eval()
+            train_data = self.cache_loader(train_data)
+            eval_data = self.cache_loader(eval_data)
         train_loss_counter = LossCounter(['loss_z',
                                           'accu',
                                           'loss_recon'], self.train_result_path)
@@ -113,15 +119,15 @@ class OtherTask:
         optimizer = optim.Adam(self.simple_fc.parameters(), lr=self.learning_rate)
         for epoch_num in range(start_epoch, self.max_iter_num):
             is_log = (epoch_num % self.log_interval == 0 and epoch_num != 0)
-            self.one_epoch(epoch_num, train_loss_counter, self.train_loader, is_log, optimizer)
+            self.one_epoch(epoch_num, train_loss_counter, train_data, is_log, optimizer)
             if is_log:
                 torch.save(self.simple_fc.state_dict(), self.fc_model_path)
                 self.simple_fc.eval()
-                self.one_epoch(epoch_num, eval_loss_counter, self.eval_loader, True, None)
+                self.one_epoch(epoch_num, eval_loss_counter, eval_data, True, None)
                 self.simple_fc.train()
         self.delete_loader_iter()
 
-    def fc_comp(self, sample):
+    def encode_sample(self, sample):
         data, labels = sample
         tensor_y = data_name_2_labels(labels[2]).to(DEVICE)
         sizes = data[0].size()
@@ -130,6 +136,26 @@ class OtherTask:
         e_all, e_q_loss, z_all = self.pretrained.batch_encode_to_z(data_all)
         e_content = e_all[..., 0:self.latent_code_1]
         ec_a, ec_b, ec_c = split_into_three(e_content)
+        return ec_a, ec_b, ec_c, tensor_y
+
+    def cache_loader(self, loader):
+        if self.other_task_config.get('is_blur') or self.other_task_config.get('augment_times', 1) != 1:
+            raise ValueError('Frozen-code caching needs deterministic, unaugmented inputs')
+        ordered = DataLoader(loader.dataset, batch_size=loader.batch_size, shuffle=False)
+        with torch.no_grad():
+            batches = [self.encode_sample(sample) for sample in ordered]
+        return tuple(torch.cat(column) for column in zip(*batches))
+
+    def code_batches(self, tensors, shuffle):
+        n = tensors[0].size(0)
+        order = torch.randperm(n) if shuffle else torch.arange(n)
+        for indices in order.split(self.other_task_config['batch_size']):
+            yield tuple(t[indices] for t in tensors)
+
+    def fc_comp(self, sample):
+        return self.predict_codes(*self.encode_sample(sample))
+
+    def predict_codes(self, ec_a, ec_b, ec_c, tensor_y):
         classify_ab = self.simple_fc.classify_composition(ec_a, ec_b)
         recon_z_ab = self.simple_fc.recon_composition(ec_a, ec_b)
         loss_classify = self.CE_loss(classify_ab, tensor_y)
@@ -163,10 +189,11 @@ class OtherTask:
 
     def one_epoch(self, epoch_num, loss_counter: LossCounter, data_loader,
                   is_log, optimizer: torch.optim.Optimizer = None):
-        for batch_ndx, sample in enumerate(data_loader):
+        samples = self.code_batches(data_loader, optimizer is not None) if self.cached_codes else data_loader
+        for sample in samples:
             if optimizer is not None:
                 optimizer.zero_grad()
-            ec_ab, tensor_y, loss_classify, loss_recon, accu, recon_z_ab = self.fc_comp(sample)
+            ec_ab, tensor_y, loss_classify, loss_recon, accu, recon_z_ab = self.predict_codes(*sample) if self.cached_codes else self.fc_comp(sample)
             loss_counter.add_values([
                 loss_classify.item(),
                 accu,
