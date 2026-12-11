@@ -26,3 +26,7 @@ new_icon_train/
 new_icon_val/
 __pycache__
 /queryLearn/exps/**/*.csv
+
+/VQ/exp/cpal_fig3_random30_20261208/
+/VQ/exp/2026.12.11_blue_dots_random30_*/[0-9]*/
+/VQ/exp/2026.12.11_blue_dots_random30_*/PIPELINE_EVAL/

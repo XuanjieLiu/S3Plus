@@ -1,41 +1,42 @@
-import sys
+import argparse
 import os
-sys.path.append('{}{}'.format(os.path.dirname(os.path.abspath(__file__)), '/../'))
-from importlib import reload
+import random
+import sys
+from pathlib import Path
+
+sys.path.append(str(Path(__file__).resolve().parents[1]))
+import numpy as np
+import torch
+from common_func import EXP_ROOT, load_config_from_exp_name
 from train import is_need_train, PlusTrainer
 
-if len(sys.argv) < 2:
-    print("Usage: python myscript.py arg1 arg2 ...")
-    sys.exit()
 
-EXP_ROOT_PATH = '{}{}'.format(os.path.dirname(os.path.abspath(__file__)), '/exp')
-sys.path.append(EXP_ROOT_PATH)
-EXP_NAME_LIST = sys.argv[1:]
-# EXP_NUM_LIST = [str(i) for i in range(1, 21)]
+def train_experiment(name, selected_run):
+    base = load_config_from_exp_name(name)
+    count = base.get('num_sub_exp', 20)
+    if selected_run is not None and not 1 <= selected_run <= count:
+        raise ValueError(f"Run must be between 1 and {count}")
+    for run in ([selected_run] if selected_run is not None else range(1, count + 1)):
+        config = base.copy()
+        if base.get('random_split_seed') is not None:
+            config['random_split_seed'] = base['random_split_seed'] + run
+        if base.get('initialization_seed') is not None:
+            seed = base['initialization_seed'] + run
+            random.seed(seed)
+            np.random.seed(seed)
+            torch.manual_seed(seed)
+        directory = Path(EXP_ROOT) / name / str(run)
+        directory.mkdir(exist_ok=True)
+        os.chdir(directory)
+        print(f'Training {name}, run {run}, split seed {config.get("random_split_seed")}')
+        if is_need_train(config):
+            PlusTrainer(config).train()
+
+
 if __name__ == '__main__':
-    print(f'Experiment names: {EXP_NAME_LIST}')
-    for exp_name in EXP_NAME_LIST:
-        exp_path = os.path.join(EXP_ROOT_PATH, exp_name)
-        os.chdir(exp_path)
-        sys.path.append(exp_path)
-        print(f'Exp path: {exp_path}')
-        t_config = __import__('train_config')
-        reload(t_config)
-        sys.path.pop()
-        print(t_config.CONFIG)
-        num_sub_exp = t_config.CONFIG.get('num_sub_exp', 20)
-        init_random_split_seed = t_config.CONFIG.get('random_split_seed', None)
-        print(f'Number of sub-experiments: {num_sub_exp}')
-        exp_num_list = [str(i) for i in range(1, num_sub_exp + 1)]
-        for exp_num in exp_num_list:
-            os.makedirs(exp_num, exist_ok=True)
-            sub_exp_path = os.path.join(exp_path, exp_num)
-            if init_random_split_seed is not None:
-                t_config.CONFIG['random_split_seed'] = init_random_split_seed + int(exp_num)
-                print(f'Updated random_split_seed to {t_config.CONFIG["random_split_seed"]}')
-            print(f'Sub-Exp path: {sub_exp_path}')
-            os.chdir(sub_exp_path)
-            if is_need_train(t_config.CONFIG):
-                trainer = PlusTrainer(t_config.CONFIG)
-                trainer.train()
-            os.chdir(exp_path)
+    parser = argparse.ArgumentParser()
+    parser.add_argument('experiments', nargs='+')
+    parser.add_argument('--run', type=int, help='Train a single run (numbered from 1)')
+    args = parser.parse_args()
+    for experiment in args.experiments:
+        train_experiment(experiment, args.run)
