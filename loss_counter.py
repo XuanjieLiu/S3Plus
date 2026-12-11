@@ -119,7 +119,7 @@ def find_optimal_checkpoint(record, keys, check_points_num=None):
             filtered_idx = min_idxs
         else:
             filtered_idx = [filtered_idx[i] for i in min_idxs]
-            filtered_checkpoints = [filtered_X[i] for i in filtered_idx]
+        filtered_checkpoints = [filtered_X[i] for i in filtered_idx]
     optimal_checkpoint_num = filtered_checkpoints[-1]
     return optimal_checkpoint_num
 
