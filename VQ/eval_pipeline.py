@@ -1,3 +1,5 @@
+import argparse
+from pathlib import Path
 import sys
 import os
 from typing import Dict, Callable, Any
@@ -173,6 +175,23 @@ def pipeline_eval(exp_name: str):
     eval_config = config['eval_config']
     pipeline_dir = os.path.join(exp_path, eval_config['pipeline_result_path'])
     os.makedirs(pipeline_dir, exist_ok=True)
+    if 'matched_pairs' in eval_config:
+        from eval_matched_pairs import evaluate_run
+        task, = load_config_from_exp_name(exp_name, config_name='other_tasks_config')
+        all_ckpts = find_all_ckpts(config, exp_path)
+        rows = []
+        for run, ckpt in enumerate(all_ckpts, 1):
+            row = evaluate_run(config, run, Path(ckpt), task)
+            path = Path(pipeline_dir) / f'run_{run:02d}.json'
+            temp = path.with_suffix('.tmp')
+            temp.write_text(json.dumps(row, separators=(',', ':'), allow_nan=False))
+            temp.replace(path)
+            rows.append(row)
+        metrics = {key: [r[key] for r in rows] for key in
+                   ('heldout_hard', 'interpolation_train_neighbors_hard', 'orderliness')}
+        metrics['subtraction_final'] = [r['subtraction_correct']/r['subtraction_total'] for r in rows]
+        save_all_results(pipeline_dir, metrics, all_ckpts)
+        return
     all_results = {}
     all_ckpts = find_all_ckpts(config, exp_path)
 
@@ -341,7 +360,10 @@ def pipeline_eval(exp_name: str):
 
 
 if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
+    parser.add_argument('experiments', nargs='*', default=EXP_NAME_LIST)
+    args = parser.parse_args()
     with torch.no_grad():
-        for exp_name in EXP_NAME_LIST:
+        for exp_name in args.experiments:
             pipeline_eval(exp_name)
         print("Pipeline evaluation completed.")
